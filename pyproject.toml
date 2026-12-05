@@ -1,0 +1,36 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "arabic-llm-factual"
+version = "0.1.0"
+description = "Local runner for the MSA, Lebanese Arabic, and Arabizi factual-reliability experiment."
+requires-python = ">=3.11"
+dependencies = [
+    "pandas==2.2.3",
+    "numpy==2.0.2",
+    "openpyxl==3.1.5",
+    "scipy==1.14.1",
+]
+
+[project.optional-dependencies]
+inference = [
+    "groq>=0.13",
+    "google-genai>=1.0",
+    "openai>=1.50",
+    "tqdm>=4.66",
+]
+jais = [
+    "torch",
+    "transformers",
+    "accelerate",
+    "bitsandbytes",
+    "huggingface_hub",
+]
+
+[project.scripts]
+arabic-llm = "arabic_llm.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]

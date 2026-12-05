@@ -1,0 +1,6 @@
+# GPU-only. Not installed by the local validation environment.
+torch
+transformers
+accelerate
+bitsandbytes
+huggingface_hub

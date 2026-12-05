@@ -1,0 +1,6 @@
+# Optional API clients. Install only when you are ready to call a provider.
+# Do not add --upgrade or -U. Leave Jais packages in requirements-jais.txt.
+groq>=0.13
+google-genai>=1.0
+openai>=1.50
+tqdm>=4.66

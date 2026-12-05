@@ -1,0 +1,13 @@
+.venv/
+venv/
+.env
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.mypy_cache/
+.ipynb_checkpoints/
+runs/
+*.egg-info/
+dist/
+build/
+.python-version
