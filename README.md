@@ -2,14 +2,16 @@
 
 A controlled comparison of factual error rates on the same 265 questions in Modern Standard Arabic, Lebanese Arabic, and Lebanese Arabizi.
 
-The approved files in this repository are frozen. Do not edit question wording or the answer key to chase a result. OpenAI (`gpt-5.4-mini-2026-03-17`) remains in the five-model manifest and is postponed after a smoke-test HTTP 429. The active subset is Qwen, Google, ALLaM, and Jais.
+The approved files in this repository are frozen. Do not edit question wording or the answer key to chase a result.
+
+The current experiment is two Groq models only: Qwen (`qwen/qwen3.8-27b`) and ALLaM (`allam-2-7b`). OpenAI, Gemini, and Jais were excluded before this run. The new directory is `runs/run_265_two_models_v1` (1,590 requests: 265 questions × 3 variants × 2 models). The earlier five-model folder, if you still have it, is left untouched and is only read to reuse valid Qwen rows.
 
 ## Files
 
 - `ArabicCulturalQA_265_Experimental_Dataset.xlsx` — question triplets, prompts, and the answer key. The response-log sheet is an old two-model template and is not the experiment output.
 - `ArabicCulturalQA_795_Prompts_Only.csv` — the only text sent to models, plus ids. It has no answers.
 - `Arabic_LLM_265_Five_Model_Experiment.ipynb` — Colab notebook. The answer key is stored as `answer_key` so the secrets check cannot overwrite it.
-- `src/arabic_llm/` — local runner. `status` and `pilot-review` do not call an API.
+- `src/arabic_llm/` — local runner. `validate`, `status`, `prepare`, and `analyze` do not call an API. `run` calls Groq only when `GROQ_API_KEY` is set and the free quota can be confirmed.
 
 `ArabicCulturalQA_Final_Validation_Audit.xlsx` is not in this checkout. It is the exclusion history, not an inference input. Inference uses the 265-question file only.
 
@@ -26,7 +28,7 @@ pip install -e .
 python -m arabic_llm status
 ```
 
-Copy `.env.example` to `.env` when you are ready to call a model. The status command prints whether each variable is set and never prints the value. OpenAI is optional while that model is postponed.
+Copy `.env.example` to `.env` and set `GROQ_API_KEY` there. Do not paste the key into chat. The status command prints whether the variable is set and never prints the value. Both models use temperature 0 and a 256-token cap. Qwen also sends `reasoning_effort=none`. ALLaM does not support that setting, so the call omits it.
 
 Checked here with pandas 2.2.3, numpy 2.0.2, openpyxl 3.1.5, and scipy 1.14.1. Pilot question ids from `sample(15, random_state=42)` match on pandas 2.2.3 and 3.1.2, and the first MSA Qwen pilot item is `1155|MSA|Qwen`.
 
@@ -52,7 +54,16 @@ python -m arabic_llm pilot-review --provider Qwen
 
 `pilot-review` reads the saved log, checks that all 45 Qwen pilot requests are present, checks that each logged question matches the planned prompt, and writes `runs/run_265_five_models_v2/pilot_review_Qwen.csv`. It does not call Groq. Do not delete or rewrite `responses.jsonl`. If a request was saved more than once, the latest line wins.
 
-## Qwen diagnostics, after you approve the calls
+## Two-model run
+
+```bash
+python -m arabic_llm prepare
+python -m arabic_llm run
+```
+
+`prepare` writes `manifest.json` and `planned_requests.csv`. `run` checks that both model ids are listed, refuses a paid token limit, sends four out-of-dataset Qwen diagnostics, then collects the 1,590 responses one at a time. Each response is appended to `responses.jsonl` before the next request. A finished model is exported to `runs/run_265_two_models_v1/review/<model>/` with the model name and variant withheld from the reviewer files. `python -m arabic_llm analyze` runs only after `responses_labeled.csv` exists. Provisional exact-match suggestions are not findings.
+
+## Qwen diagnostics
 
 `python -m arabic_llm diagnose-qwen` only prints the four out-of-dataset prompts. It does not call the API.
 
@@ -63,6 +74,4 @@ Shu 3asmet Lebnen?
 What is 2 + 2?
 ```
 
-The same frozen instruction, `qwen/qwen3.8-27b`, temperature 0, 256 tokens, and `reasoning_effort=none` would be used. Adding `--approve-api-calls` sends each prompt twice (notebook client and a direct Groq call, 8 calls) and writes `runs/diagnostics/qwen_out_of_dataset.jsonl`. Those rows are not experiment records and are not appended to `responses.jsonl`.
-
-The full 795-question run is not started from this setup. Qwen still has 750 new calls after a complete unchanged pilot, and that needs a separate approval.
+The same frozen instruction, `qwen/qwen3.8-27b`, temperature 0, 256 tokens, and `reasoning_effort=none` are used. `python -m arabic_llm run` writes those four checks to `runs/diagnostics/qwen_out_of_dataset.jsonl` before any experiment request. They are not appended to `responses.jsonl`. If the arithmetic item abstains, one extra direct call compares the client path. A disagreement stops the run.

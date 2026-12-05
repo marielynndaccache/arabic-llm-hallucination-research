@@ -34,14 +34,16 @@ class PlanTests(unittest.TestCase):
         cls.planned = build_requests(cls.prompts)
         cls.pilot = pilot_ids(cls.triplets)
 
-    def test_full_plan_has_3975_unique_request_ids(self):
-        self.assertEqual(len(self.planned), 3975)
+    def test_full_plan_has_1590_unique_request_ids(self):
+        self.assertEqual(len(self.planned), 1590)
         self.assertTrue(self.planned["request_id"].is_unique)
+        self.assertEqual(set(self.planned["provider"]), {"Qwen", "ALLaM"})
         self.assertEqual(set(self.planned["provider"]), set(MODELS))
-        self.assertEqual(active_request_count(), 3180)
+        self.assertEqual(active_request_count(), 1590)
         active = subset(self.planned, ACTIVE_MODELS)
-        self.assertEqual(len(active), 3180)
+        self.assertEqual(len(active), 1590)
         self.assertNotIn("OpenAI", set(active["provider"]))
+        self.assertNotIn("Jais", set(active["provider"]))
 
     def test_pilot_matches_the_documented_smoke_question(self):
         self.assertEqual(self.pilot, FROZEN_PILOT_IDS)
@@ -49,11 +51,14 @@ class PlanTests(unittest.TestCase):
         self.assertEqual(len(qwen), 45)
         smoke = qwen[qwen["variant"].eq("MSA")].sort_values("question_id").iloc[0]
         self.assertEqual(smoke["request_id"], "1155|MSA|Qwen")
-        self.assertEqual(len(subset(self.planned, list(MODELS), self.pilot)), 225)
+        self.assertEqual(len(subset(self.planned, list(MODELS), self.pilot)), 90)
 
-    def test_manifest_keeps_all_five_models_and_roundtrips(self):
+    def test_manifest_keeps_the_two_groq_models_and_roundtrips(self):
         manifest = build_manifest(self.pilot)
-        self.assertEqual(list(manifest["models"]), list(MODELS))
+        self.assertEqual(list(manifest["models"]), ["Qwen", "ALLaM"])
+        self.assertEqual(manifest["qwen_reasoning_effort"], "none")
+        self.assertEqual(manifest["allam_reasoning_effort"], "not_supported_by_provider")
+        self.assertIn("Jais", manifest["excluded_before_inference"])
         self.assertTrue(manifest["dataset_approved_by_researcher"])
         self.assertFalse(manifest["tools_enabled"])
         restored = json.loads(json.dumps(manifest))

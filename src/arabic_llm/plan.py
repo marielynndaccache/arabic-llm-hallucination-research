@@ -3,12 +3,14 @@
 from __future__ import annotations
 
 import json
+from pathlib import Path
 
 import pandas as pd
 
 from arabic_llm.protocol import (
     ACTIVE_MODELS,
     DATASET_SHA256,
+    EXCLUDED_BEFORE_INFERENCE,
     INSTRUCTION,
     MAX_TOKENS,
     MODELS,
@@ -35,8 +37,9 @@ def build_requests(prompts: pd.DataFrame) -> pd.DataFrame:
                 }
             )
     planned = pd.DataFrame(records).sample(frac=1, random_state=SEED).reset_index(drop=True)
-    if len(planned) != 3975 or not planned["request_id"].is_unique:
-        raise RuntimeError("Request plan is not the expected 3,975 unique rows.")
+    expected = 265 * 3 * len(MODELS)
+    if len(planned) != expected or not planned["request_id"].is_unique:
+        raise RuntimeError(f"Request plan is not the expected {expected} unique rows.")
     return planned
 
 
@@ -55,13 +58,13 @@ def build_manifest(selected_pilot_ids: list[str]) -> dict:
         "instruction": INSTRUCTION,
         "temperature": TEMPERATURE,
         "max_output_tokens": MAX_TOKENS,
-        "openai_reasoning_effort": "none",
-        "google_thinking_level": "MINIMAL",
         "qwen_reasoning_effort": "none",
-        "jais_quantization": "NF4 4-bit, FP16 compute, greedy",
+        "allam_reasoning_effort": "not_supported_by_provider",
         "seed": SEED,
         "pilot_ids": list(selected_pilot_ids),
         "tools_enabled": False,
+        "scope": "two_models_groq",
+        "excluded_before_inference": dict(EXCLUDED_BEFORE_INFERENCE),
     }
 
 

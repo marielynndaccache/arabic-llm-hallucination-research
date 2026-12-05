@@ -21,7 +21,7 @@ class CommandTests(unittest.TestCase):
         self.assertIn("API calls made: 0", text)
         self.assertIn("responses.jsonl: missing", text)
         self.assertIn("1155|MSA|Qwen", text)
-        self.assertIn("active full requests: 3180", text)
+        self.assertIn("active full requests: 1590", text)
         self.assertIn("OpenAI", text)
 
     def test_pilot_review_without_a_log_does_not_invent_rows(self):
@@ -74,10 +74,11 @@ class NotebookTests(unittest.TestCase):
         self.assertIn("answer_key", code)
         self.assertNotIn("for key in ", code)
         self.assertNotIn("merge(key[", code)
-        self.assertIn("gpt-5.4-mini-2026-03-17", code)
+        self.assertIn("qwen/qwen3.8-27b", code)
+        self.assertIn("allam-2-7b", code)
         self.assertIn("ACTIVE_MODELS", code)
         self.assertNotIn("ANALYSIS_MODELS=list(MODELS)", code)
-        self.assertIn("ANALYSIS_MODELS = ['Qwen', 'Google', 'ALLaM', 'Jais']", code)
+        self.assertIn("ANALYSIS_MODELS = ['Qwen', 'ALLaM']", code)
 
 
 if __name__ == "__main__":

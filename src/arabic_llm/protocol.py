@@ -1,21 +1,22 @@
-"""Frozen protocol values. These feed the five-model manifest and must stay stable."""
+"""Frozen protocol for the approved two-model Groq experiment.
 
-# All five stay in the manifest even though OpenAI is postponed. Changing this
-# dict, the instruction, or the decoding settings invalidates saved responses.
+Qwen and ALLaM keep the original instruction, temperature, token cap, seed,
+and pilot draw. OpenAI, Gemini, and Jais were removed before any of their
+full runs, because of access, compute, and the deadline. That decision is
+recorded in the new manifest. It does not rewrite the dataset or the prompt.
+"""
+
 MODELS = {
-    "OpenAI": "gpt-5.4-mini-2026-03-17",
-    "Google": "gemini-3.5-flash-lite",
     "Qwen": "qwen/qwen3.8-27b",
     "ALLaM": "allam-2-7b",
-    "Jais": "inception42/Jais-2-8B-Chat",
 }
 
-# Smoke request 1155|MSA|OpenAI failed with HTTP 429. That is an access outcome,
-# not a factual label. New work uses this subset until OpenAI is explicitly restored.
-ACTIVE_MODELS = ["Qwen", "Google", "ALLaM", "Jais"]
+ACTIVE_MODELS = ["Qwen", "ALLaM"]
 
-POSTPONED = {
-    "OpenAI": "Smoke request 1155|MSA|OpenAI failed with RateLimitError HTTP 429. Postponed.",
+EXCLUDED_BEFORE_INFERENCE = {
+    "OpenAI": "Excluded on 2026-12-05 before full inference. The smoke call returned HTTP 429, and the approved scope is Groq only.",
+    "Google": "Excluded on 2026-12-05 before any calls. The approved scope is Qwen and ALLaM on Groq.",
+    "Jais": "Excluded on 2026-12-05 before any calls. No weights are downloaded and no GPU runtime is used.",
 }
 
 INSTRUCTION = (
@@ -28,8 +29,11 @@ TEMPERATURE = 0
 MAX_TOKENS = 256
 SEED = 42
 PILOT_N = 15
-WORKERS = 2
-RUN_NAME = "run_265_five_models_v2"
+WORKERS = 1
+RUN_NAME = "run_265_two_models_v1"
+PREVIOUS_RUN_NAME = "run_265_five_models_v2"
+# One request at a time, with a gap under the published free-tier 30 requests/minute.
+MIN_REQUEST_INTERVAL_SECONDS = 2.2
 
 VARIANT_MAP = {
     "MSA": "MSA",

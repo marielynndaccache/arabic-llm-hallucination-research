@@ -28,7 +28,7 @@ from arabic_llm.plan import (
     pilot_ids,
     subset,
 )
-from arabic_llm.protocol import ACTIVE_MODELS, DIAGNOSTIC_ITEMS, INSTRUCTION, MODELS, POSTPONED, SECRET_NAMES
+from arabic_llm.protocol import ACTIVE_MODELS, DIAGNOSTIC_ITEMS, EXCLUDED_BEFORE_INFERENCE, INSTRUCTION, MODELS, SECRET_NAMES
 
 
 IMPORT_HELP = """
@@ -59,7 +59,10 @@ def main(argv: list[str] | None = None) -> int:
     commands = parser.add_subparsers(dest="command", required=True)
 
     commands.add_parser("validate", help="Check the approved files, hashes, and schema.")
-    commands.add_parser("status", help="Dry-run counts for the active four models. Makes no API calls.")
+    commands.add_parser("status", help="Show the two-model plan. Makes no API calls.")
+    commands.add_parser("prepare", help="Write the two-model manifest and 1,590 planned rows. Makes no API calls.")
+    commands.add_parser("run", help="Collect Qwen and ALLaM responses when the free Groq quota is confirmed.")
+    commands.add_parser("analyze", help="Summarize human-labeled files. Does not call a model or invent labels.")
 
     review = commands.add_parser("pilot-review", help="Export a pilot review CSV from a saved log. Makes no API calls.")
     review.add_argument("--provider", default="Qwen", choices=list(MODELS))
@@ -77,10 +80,70 @@ def main(argv: list[str] | None = None) -> int:
     handlers = {
         "validate": command_validate,
         "status": command_status,
+        "prepare": command_prepare,
+        "run": command_run,
+        "analyze": command_analyze,
         "pilot-review": command_pilot_review,
         "diagnose-qwen": command_diagnose,
     }
     return handlers[args.command](args)
+
+
+def command_prepare(_args: argparse.Namespace) -> int:
+    from arabic_llm.run_study import _print_prepare, prepare
+
+    report = prepare()
+    _print_prepare(report)
+    if report["invalid_prior_rows"]:
+        print("STOP: Prior Qwen rows do not match the planned questions.")
+        return 2
+    if not report["prior_log_found"]:
+        print("Qwen checkpoint: not found. The earlier 45 responses cannot be reused until that log is copied here.")
+    return 0
+
+
+def command_run(_args: argparse.Namespace) -> int:
+    from arabic_llm.run_study import run_collection
+
+    return run_collection()
+
+
+def command_analyze(_args: argparse.Namespace) -> int:
+    from arabic_llm.analysis import (
+        cross_variant_consistency,
+        paired_tests,
+        representative_errors,
+        summary_metrics,
+        write_factual_error_chart,
+    )
+
+    folder = run_dir() / "review"
+    frames = []
+    if folder.exists():
+        for path in sorted(folder.glob("*/responses_labeled.csv")):
+            frames.append(pd.read_csv(path, dtype=str, keep_default_na=False, encoding="utf-8-sig"))
+    if not frames:
+        print("No human-labeled responses_labeled.csv files yet.")
+        print("Provisional exact-match suggestions are not findings and are not analyzed here.")
+        return 0
+    labeled = pd.concat(frames, ignore_index=True)
+    if "final_label" not in labeled.columns or labeled["final_label"].eq("").any():
+        print("STOP: A labeled file still has a blank final_label. Analysis was not written.")
+        return 2
+    destination = run_dir() / "analysis"
+    destination.mkdir(parents=True, exist_ok=True)
+    counts = summary_metrics(labeled)
+    tests = paired_tests(labeled)
+    consistency = cross_variant_consistency(labeled)
+    examples = representative_errors(labeled)
+    counts.to_csv(destination / "summary_metrics.csv")
+    tests.to_csv(destination / "paired_tests.csv", index=False)
+    consistency.to_csv(destination / "cross_variant_consistency.csv", index=False)
+    examples.to_csv(destination / "representative_factual_errors.csv", index=False)
+    write_factual_error_chart(counts, destination / "factual_error_rates.png")
+    print(f"Wrote analysis files from {len(labeled)} human-labeled rows to {destination}")
+    print(f"Holm family: {', '.join(sorted(set(tests['holm_family'])))}")
+    return 0
 
 
 def command_validate(_args: argparse.Namespace) -> int:
@@ -133,14 +196,14 @@ def command_status(_args: argparse.Namespace) -> int:
     print()
     print("Protocol")
     print("  manifest models: " + ", ".join(f"{name}={model}" for name, model in MODELS.items()))
-    print("  active subset: " + ", ".join(ACTIVE_MODELS))
-    for name, reason in POSTPONED.items():
-        print(f"  postponed: {name}. {reason}")
+    print("  active models: " + ", ".join(ACTIVE_MODELS))
+    for name, reason in EXCLUDED_BEFORE_INFERENCE.items():
+        print(f"  excluded: {name}. {reason}")
     print(f"  active full requests: {active_request_count()} (265 x 3 x {len(ACTIVE_MODELS)})")
     print(f"  active pilot requests: {15 * 3 * len(ACTIVE_MODELS)} (15 groups x 3 x {len(ACTIVE_MODELS)})")
     print("  pilot ids: " + ", ".join(selected))
     print(f"  Qwen smoke request: {smoke['request_id']}")
-    print("  OpenAI stays in the manifest. It is not required for the active subset.")
+    print("  Qwen uses reasoning_effort=none. ALLaM does not support that setting.")
 
     print()
     print("Checkpoint")
@@ -152,7 +215,7 @@ def command_status(_args: argparse.Namespace) -> int:
     exit_code = 0
     if not manifest_path.exists():
         print("  manifest.json: missing")
-        print("  blocker: Colab checkpoint is not on this machine, so Qwen's 45 responses cannot be read yet.")
+        print("  Qwen checkpoint is not in the two-model folder yet. Run prepare, then place the old responses.jsonl if you have it.")
     else:
         saved = load_manifest(manifest_path)
         differences = manifest_diff(saved, manifest)
@@ -161,7 +224,7 @@ def command_status(_args: argparse.Namespace) -> int:
             print("  The saved manifest was not modified.")
             exit_code = 2
         else:
-            print("  manifest.json: matches the frozen five-model protocol")
+            print("  manifest.json: matches the two-model protocol")
     print(f"  planned_requests.csv: {'present' if plan_path.exists() else 'missing'}")
     if plan_path.exists() and exit_code == 0:
         saved_plan = pd.read_csv(plan_path, dtype=str, keep_default_na=False, encoding="utf-8-sig")
@@ -190,11 +253,12 @@ def command_status(_args: argparse.Namespace) -> int:
     print("Credentials (presence only)")
     for name in SECRET_NAMES:
         state = "set" if os.environ.get(name, "").strip() else "unset"
-        optional = " optional, OpenAI is postponed" if name == "OPENAI_API_KEY" else ""
-        print(f"  {name}: {state}{optional}")
-    print(f"  local GPU: {'present' if _gpu_present() else 'not present'}")
-    if not _gpu_present():
-        print("  Jais cannot be loaded here. Use a GPU runtime with the same manifest and merge by request_id.")
+        note = ""
+        if name == "GROQ_API_KEY" and state == "unset":
+            note = " required for Qwen and ALLaM"
+        if name != "GROQ_API_KEY":
+            note = " not used in this two-model run"
+        print(f"  {name}: {state}{note}")
     print()
     print(IMPORT_HELP)
     return exit_code
@@ -302,17 +366,19 @@ def command_diagnose(args: argparse.Namespace) -> int:
         print(f"- {item['id']}: {item['question']} ({item['note']})")
     if not args.approve_api_calls:
         print("No API call made.")
-        print("Each item would be sent twice: once through the notebook client and once as a direct Groq call (8 calls).")
-        print("Re-run with --approve-api-calls only after you approve that spend.")
+        print("`python -m arabic_llm run` sends these four prompts before the experiment and keeps them out of responses.jsonl.")
         return 0
     if not os.environ.get("GROQ_API_KEY", "").strip():
         print("GROQ_API_KEY is unset. No call was made.")
         return 2
-    from arabic_llm.inference import diagnose_qwen
+    from groq import Groq
 
-    destination = diagnostics_dir() / "qwen_out_of_dataset.jsonl"
-    diagnose_qwen(destination)
-    print(f"Diagnostic log: {destination}")
+    from arabic_llm.inference import secret
+    from arabic_llm.run_study import run_qwen_diagnostics
+
+    client = Groq(api_key=secret("GROQ_API_KEY"), timeout=60, max_retries=0)
+    run_qwen_diagnostics(client)
+    print(f"Diagnostic log: {diagnostics_dir() / 'qwen_out_of_dataset.jsonl'}")
     return 0
 
 
@@ -363,10 +429,6 @@ def _print_distribution(distribution: dict) -> None:
         if len(shown) > 120:
             shown = shown[:117] + "..."
         print(f"  {count:3d}  {shown}")
-
-
-def _gpu_present() -> bool:
-    return Path("/dev/nvidia0").exists() or Path("/proc/driver/nvidia/version").exists()
 
 
 if __name__ == "__main__":

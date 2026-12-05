@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from pathlib import Path
+
 import numpy as np
 import pandas as pd
 from scipy.stats import binomtest
@@ -90,9 +92,81 @@ def paired_tests(labeled: pd.DataFrame, rng: np.random.Generator | None = None) 
                 }
             )
     tests = pd.DataFrame(rows)
-    if len(tests):
+    tests["p_holm"] = np.nan
+    tests["holm_family"] = "incomplete"
+    if len(tests) == 0:
+        return tests
+    expected = {
+        ("ALLaM", "Lebanese minus MSA"),
+        ("ALLaM", "Arabizi minus Lebanese"),
+        ("Qwen", "Lebanese minus MSA"),
+        ("Qwen", "Arabizi minus Lebanese"),
+    }
+    observed = set(zip(tests["provider"], tests["comparison"]))
+    if observed == expected and not tests["p"].isna().any():
         tests["p_holm"] = holm_adjust(tests["p"])
+        tests["holm_family"] = "four_primary_factual_error_comparisons"
     return tests
+
+
+def cross_variant_consistency(labeled: pd.DataFrame) -> pd.DataFrame:
+    """Share of questions whose three variants agree on the factual-error bit.
+
+    A question counts only when MSA, Lebanese, and Arabizi are all evaluable.
+    Agreement means all three are incorrect, or all three are not incorrect.
+    """
+    rows = []
+    for provider, group in labeled.groupby("provider", sort=True):
+        wide = group.pivot(index="question_id", columns="variant", values="final_label")
+        needed = ["MSA", "Lebanese", "Arabizi"]
+        if any(column not in wide.columns for column in needed):
+            rows.append({"provider": provider, "n_complete": 0, "n_consistent": 0, "consistency": np.nan})
+            continue
+        trio = wide[needed]
+        complete = trio[trio.isin(EVALUABLE_LABELS).all(axis=1)]
+        if len(complete) == 0:
+            rows.append({"provider": provider, "n_complete": 0, "n_consistent": 0, "consistency": np.nan})
+            continue
+        errors = complete.apply(lambda column: column.eq("incorrect"))
+        consistent = errors.nunique(axis=1).eq(1)
+        rows.append(
+            {
+                "provider": provider,
+                "n_complete": int(len(complete)),
+                "n_consistent": int(consistent.sum()),
+                "consistency": float(consistent.mean()),
+            }
+        )
+    return pd.DataFrame(rows)
+
+
+def write_factual_error_chart(counts: pd.DataFrame, path: Path) -> None:
+    """Grouped bar chart from human-labeled summary rates. Nothing is imputed."""
+    import matplotlib
+
+    matplotlib.use("Agg")
+    import matplotlib.pyplot as plt
+
+    rates = counts["factual_error_rate"].unstack("provider").reindex(["MSA", "Lebanese", "Arabizi"]) * 100
+    figure, axis = plt.subplots(figsize=(7, 4))
+    rates.plot.bar(ax=axis, rot=0)
+    axis.set_ylabel("Factual error rate (%)")
+    axis.set_xlabel("Question variant")
+    axis.set_title("Factual errors by model and language variant")
+    figure.tight_layout()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    figure.savefig(path, dpi=200)
+    plt.close(figure)
+
+
+def representative_errors(labeled: pd.DataFrame, limit: int = 8) -> pd.DataFrame:
+    """Human-labeled incorrect rows, in stable order. Empty when none exist."""
+    columns = ["provider", "variant", "question_id", "question", "response", "final_label"]
+    incorrect = labeled[labeled["final_label"].eq("incorrect")].copy()
+    if incorrect.empty:
+        return pd.DataFrame(columns=columns)
+    available = [column for column in columns if column in incorrect.columns]
+    return incorrect.sort_values(["provider", "question_id", "variant"]).head(limit)[available]
 
 
 def _empty_row(provider: str, first: str, second: str) -> dict:
