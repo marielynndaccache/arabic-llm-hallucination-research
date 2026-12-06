@@ -446,7 +446,28 @@ def _run_frame(client, config, provider: str, frame: pd.DataFrame, log_path: Pat
             continue
         pending.append(row)
     print(f"{provider}: {len(frame) - len(pending)} already complete, {len(pending)} remaining.")
-    quota_stops = 0
+    # Gemma responses are slow. A few overlapping calls stay under a 15 RPM pace
+    # because each call still waits for a start slot. Gemini stays one-at-a-time.
+    workers = 4 if provider == "Gemma" else 1
+    if workers == 1:
+        return _run_serial(client, config, provider, frame, pending, latest, log_path, folder)
+    return _run_overlapping(client, config, provider, frame, pending, latest, log_path, folder, workers)
+
+
+def _stop_reason(result: dict) -> str | None:
+    tier = str(result.get("service_tier") or "standard")
+    if tier not in {"standard", "None", ""}:
+        return f"service tier {tier}"
+    kind = result.get("error_code")
+    if kind == "daily_quota":
+        return "daily quota"
+    if kind in {"billing", "auth", "protocol"}:
+        return str(kind)
+    return None
+
+
+def _run_serial(client, config, provider, frame, pending, latest, log_path, folder) -> int:
+    failures = 0
     for index, record in enumerate(pending, start=1):
         if is_complete(latest.get(record["request_id"])):
             continue
@@ -454,26 +475,18 @@ def _run_frame(client, config, provider: str, frame: pd.DataFrame, log_path: Pat
         append_jsonl(log_path, result)
         latest[result["request_id"]] = result
         _write_progress(folder, provider, index, len(pending), result)
-        kind = result.get("error_code")
-        tier = str(result.get("service_tier") or "standard")
-        if tier not in {"standard", "None", ""}:
-            print(f"STOP: {provider} was served on service tier {tier}. Flex and priority are not part of this protocol.")
-            return 2
-        if kind == "daily_quota":
-            print(f"STOP: {provider} daily quota after {index} new calls in this batch. Completed rows were kept.")
-            print(f"Quota reset: {_next_reset_beirut()} Asia/Beirut.")
-            return 2
-        if kind in {"billing", "auth", "protocol"}:
-            print(f"STOP: {provider} returned {kind}. No setting was changed and no substitute model was called.")
+        reason = _stop_reason(result)
+        if reason:
+            print(f"STOP: {provider} {reason}. Completed rows were kept. Reset note: {_next_reset_beirut()} Asia/Beirut.")
             return 2
         if result.get("status") == "api_error":
-            quota_stops += 1
-            print(f"{provider} {record['request_id']} failed with {kind}. The checkpoint was kept.")
-            if quota_stops >= 3:
+            failures += 1
+            print(f"{provider} {record['request_id']} failed with {result.get('error_code')}. The checkpoint was kept.")
+            if failures >= 3:
                 print(f"STOP: {provider} had repeated request failures. Remaining rows were not sent.")
                 return 2
             continue
-        quota_stops = 0
+        failures = 0
         if index % 25 == 0 or index == len(pending):
             done = sum(is_complete(latest.get(row["request_id"])) for row in frame.to_dict("records"))
             print(f"{provider}: {done}/{len(frame)} complete.")
@@ -482,11 +495,82 @@ def _run_frame(client, config, provider: str, frame: pd.DataFrame, log_path: Pat
     return 0
 
 
-def _complete(client, config, record: dict) -> dict:
+def _run_overlapping(client, config, provider, frame, pending, latest, log_path, folder, workers: int) -> int:
+    import threading
+    from concurrent.futures import ThreadPoolExecutor, as_completed
+
+    stop = threading.Event()
+    lock = threading.Lock()
+    slot = threading.Lock()
+    last_start = {"t": 0.0}
+    failures = {"n": 0}
+    exit_code = {"value": 0}
+
+    def reserve_start() -> None:
+        if stop.is_set():
+            raise _NotSent()
+        with slot:
+            wait = MIN_INTERVAL_SECONDS - (time.monotonic() - last_start["t"])
+            if wait > 0:
+                time.sleep(wait)
+            if stop.is_set():
+                raise _NotSent()
+            last_start["t"] = time.monotonic()
+
+    def one(record: dict):
+        try:
+            result = _complete(client, config, record, before_attempt=reserve_start, pace_after=False)
+        except _NotSent:
+            return None
+        with lock:
+            append_jsonl(log_path, result)
+            latest[result["request_id"]] = result
+            reason = _stop_reason(result)
+            if reason:
+                stop.set()
+                exit_code["value"] = 2
+                print(f"STOP: {provider} {reason}. Completed rows were kept. Reset note: {_next_reset_beirut()} Asia/Beirut.")
+            elif result.get("status") == "api_error":
+                failures["n"] += 1
+                print(f"{provider} {record['request_id']} failed with {result.get('error_code')}. The checkpoint was kept.")
+                if failures["n"] >= 6:
+                    stop.set()
+                    exit_code["value"] = 2
+                    print(f"STOP: {provider} had repeated request failures. Remaining rows were not sent.")
+            else:
+                failures["n"] = 0
+        return result
+
+    pool = ThreadPoolExecutor(max_workers=workers)
+    futures = [pool.submit(one, record) for record in pending]
+    finished = 0
+    try:
+        for future in as_completed(futures):
+            future.result()
+            finished += 1
+            if finished % 25 == 0 or finished == len(futures):
+                done = sum(is_complete(latest.get(row["request_id"])) for row in frame.to_dict("records"))
+                print(f"{provider}: {done}/{len(frame)} complete.")
+            if finished % 100 == 0:
+                package_archive(folder)
+            if stop.is_set():
+                break
+    finally:
+        pool.shutdown(wait=True, cancel_futures=True)
+    return exit_code["value"]
+
+
+class _NotSent(Exception):
+    """The stop flag fired before this request was sent."""
+
+
+def _complete(client, config, record: dict, before_attempt=None, pace_after: bool = True) -> dict:
     started = time.monotonic()
     last_kind = "other"
     attempts = 6
     for attempt in range(attempts):
+        if before_attempt is not None:
+            before_attempt()
         try:
             response = client.models.generate_content(
                 model=record["model_requested"],
@@ -494,7 +578,8 @@ def _complete(client, config, record: dict) -> dict:
                 config=config,
             )
             result = _success_record(record, response, started)
-            _pace(started)
+            if pace_after:
+                _pace(started)
             return result
         except Exception as exc:  # noqa: BLE001 — SDK errors vary
             status = _status_from_exception(exc)
@@ -612,15 +697,18 @@ def _write_pilot_report(folder: Path, planned: pd.DataFrame, selected: list[str]
         entry = _summarize_rows(found, len(frame))
         entry["by_variant"] = _by_variant(found) if len(found) else []
         models[provider] = entry
-        if entry["technical_failures"] or entry["complete"] != len(frame):
+        blocking = set(entry.get("failure_codes") or {}) & {"billing", "auth", "protocol", "daily_quota"}
+        # A truncated answer is a recorded generation_issue. A leftover 503 is retried
+        # with the full run. Neither one is a reason to drop the model.
+        if blocking or entry["nonempty_responses"] < 1 or entry["saved"] == 0:
             valid = False
-        if entry["nonempty_responses"] < 1:
+        if entry["complete"] < len(frame) - 3:
             valid = False
     summary = {
         "technically_valid": valid,
         "duplicate_overwrites_in_log": log_report["duplicate_overwrites"],
         "models": models,
-        "note": "Abstentions and inaccurate answers do not make the pilot invalid. Empty extraction or API failures do.",
+        "note": "Abstentions, inaccurate answers, and generation_issue rows stay in the log. Billing, authentication, and protocol errors stop the run. A few temporary leftovers are retried in the full run.",
     }
     _write_json(folder / "pilot_report.json", summary)
     return valid, summary
