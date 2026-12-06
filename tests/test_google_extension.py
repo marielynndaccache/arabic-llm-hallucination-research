@@ -9,7 +9,7 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
-from arabic_llm.analysis import paired_tests, supplementary_rates, summary_metrics
+from arabic_llm.analysis import collection_pairs, paired_tests, supplementary_rates, summary_metrics
 from arabic_llm.google_extension import (
     GOOGLE_RUN_NAME,
     classify_google_error,
@@ -89,6 +89,37 @@ class SuggestionTests(unittest.TestCase):
         )
         self.assertEqual(label, "needs_review")
         self.assertNotEqual(label, "incorrect")
+
+
+class PartialCollectionTests(unittest.TestCase):
+    def test_a_missing_variant_is_excluded_from_the_paired_sample(self):
+        responses = pd.DataFrame(
+            [
+                {"provider": "Gemini", "question_id": "1", "variant": "MSA", "request_id": "1|MSA|Gemini"},
+                {"provider": "Gemini", "question_id": "1", "variant": "Lebanese", "request_id": "1|Lebanese|Gemini"},
+                {"provider": "Gemini", "question_id": "1", "variant": "Arabizi", "request_id": "1|Arabizi|Gemini"},
+                {"provider": "Gemini", "question_id": "2", "variant": "MSA", "request_id": "2|MSA|Gemini"},
+                {"provider": "Gemini", "question_id": "2", "variant": "Lebanese", "request_id": "2|Lebanese|Gemini"},
+            ]
+        )
+        pairs = collection_pairs(responses).set_index(["provider", "comparison"])
+        self.assertEqual(int(pairs.loc[("Gemini", "Lebanese minus MSA"), "n_with_both_variants"]), 2)
+        self.assertEqual(int(pairs.loc[("Gemini", "Arabizi minus Lebanese"), "n_with_both_variants"]), 1)
+        self.assertEqual(int(pairs.loc[("Gemini", "Arabizi minus Lebanese"), "n_second_only"]), 0)
+        labeled = pd.DataFrame(
+            [
+                ("1", "Gemini", "MSA", "correct"),
+                ("1", "Gemini", "Lebanese", "incorrect"),
+                ("1", "Gemini", "Arabizi", "incorrect"),
+                ("2", "Gemini", "MSA", "correct"),
+                ("2", "Gemini", "Lebanese", "correct"),
+            ],
+            columns=["question_id", "provider", "variant", "final_label"],
+        )
+        tests = paired_tests(labeled)
+        arabizi = tests[tests["comparison"].eq("Arabizi minus Lebanese")].iloc[0]
+        self.assertEqual(int(arabizi["n_with_both_variants"]), 1)
+        self.assertEqual(int(arabizi["n_pairs"]), 1)
 
 
 class ExploratoryHolmTests(unittest.TestCase):

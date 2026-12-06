@@ -123,6 +123,11 @@ Do not treat the provisional counts as the study result.
 """
 
 
+def gemini_collection_is_closed(folder: Path) -> bool:
+    """True when this experiment has permanently stopped Gemini collection."""
+    return (folder / "GEMINI_COLLECTION_CLOSED.json").exists()
+
+
 def google_run_dir() -> Path:
     """Directory for this extension. The Qwen/ALLaM directory is refused."""
     path = repo_root() / "runs" / GOOGLE_RUN_NAME
@@ -338,6 +343,9 @@ def run_google_extension(directory: Path | None = None) -> int:
         return diagnostic_code
     log_path = folder / "responses.jsonl"
     for provider in GOOGLE_MODELS:
+        if provider == "Gemini" and gemini_collection_is_closed(folder):
+            print("Gemini collection is closed for this experiment. Saved responses were kept and no Gemini call was sent.")
+            continue
         frame = _pilot_frame(planned, report["pilot_ids"], provider)
         code = _run_frame(client, config, provider, frame, log_path, folder)
         if code != 0:
@@ -353,6 +361,10 @@ def run_google_extension(directory: Path | None = None) -> int:
     print("Pilot calls returned extractable responses. Inaccurate answers and abstentions are kept. Full inference continues.")
     stopped = []
     for provider in GOOGLE_MODELS:
+        if provider == "Gemini" and gemini_collection_is_closed(folder):
+            stopped.append(provider)
+            print("Gemini collection is closed for this experiment. It will not resume when the daily quota resets.")
+            continue
         if _provider_blocked_by_daily(log_path, provider):
             stopped.append(provider)
             print(f"{provider} already hit the free-tier daily request cap. No further {provider} calls were sent.")

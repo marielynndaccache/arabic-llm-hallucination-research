@@ -120,10 +120,43 @@ def _provider_rows(labeled: pd.DataFrame, providers: list[str], generator: np.ra
     return rows
 
 
+def collection_pairs(responses: pd.DataFrame) -> pd.DataFrame:
+    """Questions that can enter a paired comparison because both variants were collected.
+
+    A missing response is not an abstention or an error. It is excluded, and
+    n_with_both_variants is the sample size available for that comparison.
+    """
+    rows = []
+    if responses.empty:
+        return pd.DataFrame(rows)
+    for provider, group in responses.groupby("provider", sort=True):
+        wide = group.pivot_table(index="question_id", columns="variant", values="request_id", aggfunc="count")
+        for first, second in COMPARISONS:
+            left = wide[first].fillna(0).gt(0) if first in wide.columns else pd.Series(False, index=wide.index)
+            right = wide[second].fillna(0).gt(0) if second in wide.columns else pd.Series(False, index=wide.index)
+            both = left & right
+            rows.append(
+                {
+                    "provider": provider,
+                    "comparison": f"{second} minus {first}",
+                    "n_with_both_variants": int(both.sum()),
+                    "n_first_variant": int(left.sum()),
+                    "n_second_variant": int(right.sum()),
+                    "n_first_only": int((left & ~right).sum()),
+                    "n_second_only": int((right & ~left).sum()),
+                    "planned_questions": 265,
+                    "rule": "Paired tests use only questions with both variants. Missing collection is not imputed.",
+                }
+            )
+    return pd.DataFrame(rows)
+
+
 def _one_comparison(provider: str, wide: pd.DataFrame, first: str, second: str, generator: np.random.Generator) -> dict:
     if first not in wide.columns or second not in wide.columns:
         return _empty_row(provider, first, second)
-    pair = wide[[first, second]]
+    collected = wide[[first, second]]
+    n_with_both = int(collected.notna().all(axis=1).sum())
+    pair = collected[collected.notna().all(axis=1)]
     pair = pair[pair.isin(EVALUABLE_LABELS).all(axis=1)]
     first_error = pair[first].eq("incorrect").to_numpy(dtype=int)
     second_error = pair[second].eq("incorrect").to_numpy(dtype=int)
@@ -146,6 +179,7 @@ def _one_comparison(provider: str, wide: pd.DataFrame, first: str, second: str, 
     return {
         "provider": provider,
         "comparison": f"{second} minus {first}",
+        "n_with_both_variants": n_with_both,
         "n_pairs": n_pairs,
         "worse": worse,
         "better": better,
@@ -234,6 +268,7 @@ def _empty_row(provider: str, first: str, second: str) -> dict:
     return {
         "provider": provider,
         "comparison": f"{second} minus {first}",
+        "n_with_both_variants": 0,
         "n_pairs": 0,
         "worse": 0,
         "better": 0,
