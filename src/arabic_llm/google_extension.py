@@ -464,7 +464,8 @@ def _run_frame(client, config, provider: str, frame: pd.DataFrame, log_path: Pat
     print(f"{provider}: {len(frame) - len(pending)} already complete, {len(pending)} remaining.")
     # Gemma responses are slow. A few overlapping calls stay under a 15 RPM pace
     # because each call still waits for a start slot. Gemini stays one-at-a-time.
-    workers = 4 if provider == "Gemma" else 1
+    # Eight in-flight calls stay under the 6.5s start spacing (about 9 requests/minute).
+    workers = 8 if provider == "Gemma" else 1
     if workers == 1:
         code = _run_serial(client, config, provider, frame, pending, latest, log_path, folder)
     else:
