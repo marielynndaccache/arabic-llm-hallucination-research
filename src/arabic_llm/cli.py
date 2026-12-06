@@ -62,6 +62,10 @@ def main(argv: list[str] | None = None) -> int:
     commands.add_parser("status", help="Show the two-model plan. Makes no API calls.")
     commands.add_parser("prepare", help="Write the two-model manifest and 1,590 planned rows. Makes no API calls.")
     commands.add_parser("run", help="Collect Qwen and ALLaM responses when the free Groq quota is confirmed.")
+    commands.add_parser(
+        "run-google",
+        help="Collect the Gemini and Gemma extension in its own run directory. Does not write the Qwen/ALLaM directory.",
+    )
     commands.add_parser("analyze", help="Summarize human-labeled files. Does not call a model or invent labels.")
 
     review = commands.add_parser("pilot-review", help="Export a pilot review CSV from a saved log. Makes no API calls.")
@@ -82,6 +86,7 @@ def main(argv: list[str] | None = None) -> int:
         "status": command_status,
         "prepare": command_prepare,
         "run": command_run,
+        "run-google": command_run_google,
         "analyze": command_analyze,
         "pilot-review": command_pilot_review,
         "diagnose-qwen": command_diagnose,
@@ -106,6 +111,12 @@ def command_run(_args: argparse.Namespace) -> int:
     from arabic_llm.run_study import run_collection
 
     return run_collection()
+
+
+def command_run_google(_args: argparse.Namespace) -> int:
+    from arabic_llm.google_extension import run_google_extension
+
+    return run_google_extension()
 
 
 def command_analyze(_args: argparse.Namespace) -> int:
@@ -136,7 +147,10 @@ def command_analyze(_args: argparse.Namespace) -> int:
     tests = paired_tests(labeled)
     consistency = cross_variant_consistency(labeled)
     examples = representative_errors(labeled)
+    from arabic_llm.analysis import supplementary_rates
+
     counts.to_csv(destination / "summary_metrics.csv")
+    supplementary_rates(counts).to_csv(destination / "supplementary_rates.csv")
     tests.to_csv(destination / "paired_tests.csv", index=False)
     consistency.to_csv(destination / "cross_variant_consistency.csv", index=False)
     examples.to_csv(destination / "representative_factual_errors.csv", index=False)
