@@ -116,7 +116,8 @@ def call_model(record: dict) -> dict:
                 system_instruction=INSTRUCTION,
                 temperature=TEMPERATURE,
                 max_output_tokens=MAX_TOKENS,
-                thinking_config=types.ThinkingConfig(thinking_level="MINIMAL"),
+                thinking_config=types.ThinkingConfig(thinking_level="MINIMAL", include_thoughts=False),
+                automatic_function_calling=types.AutomaticFunctionCallingConfig(disable=True),
             ),
         )
         answer = response.text or ""
