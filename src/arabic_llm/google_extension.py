@@ -466,8 +466,19 @@ def _run_frame(client, config, provider: str, frame: pd.DataFrame, log_path: Pat
     # because each call still waits for a start slot. Gemini stays one-at-a-time.
     workers = 4 if provider == "Gemma" else 1
     if workers == 1:
-        return _run_serial(client, config, provider, frame, pending, latest, log_path, folder)
-    return _run_overlapping(client, config, provider, frame, pending, latest, log_path, folder, workers)
+        code = _run_serial(client, config, provider, frame, pending, latest, log_path, folder)
+    else:
+        code = _run_overlapping(client, config, provider, frame, pending, latest, log_path, folder, workers)
+    if code != 0:
+        return code
+    latest, _ = read_log(log_path)
+    holes = [row for row in pending if not is_complete(latest.get(row["request_id"]))]
+    if not holes:
+        return 0
+    print(f"{provider}: retrying {len(holes)} requests that stopped on a temporary error.")
+    if workers == 1:
+        return _run_serial(client, config, provider, frame, holes, latest, log_path, folder)
+    return _run_overlapping(client, config, provider, frame, holes, latest, log_path, folder, workers)
 
 
 def _stop_reason(result: dict) -> str | None:
@@ -826,6 +837,9 @@ def _export_one_model(folder: Path, planned: pd.DataFrame, log_path: Path, provi
 
     latest, _ = read_log(log_path)
     frame = planned[planned["provider"].eq(provider)]
+    if not all(is_complete(latest.get(request_id)) for request_id in frame["request_id"]):
+        print(f"{provider} is not complete, so annotation files were not written.")
+        return
     rows = [latest[request_id] for request_id in frame["request_id"]]
     responses = pd.DataFrame(rows)
     _write_response_csv(folder / f"responses_{provider}.csv", responses)
