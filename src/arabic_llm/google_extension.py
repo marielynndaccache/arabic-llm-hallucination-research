@@ -42,6 +42,10 @@ GOOGLE_MODELS = {
 GOOGLE_RUN_NAME = "run_265_gemini_gemma_v1"
 THINKING_LEVEL = "MINIMAL"
 MIN_INTERVAL_SECONDS = 4.2
+# Runtime spacing after a burst of HTTP 429s. Those calls succeeded again within
+# a few minutes, so the block was a per-minute limit. This does not change the
+# frozen generation settings stored in the manifest.
+REQUEST_SPACING_SECONDS = 6.5
 PACIFIC = timezone(timedelta(hours=-8))
 FROZEN_PILOT_IDS = [
     "1155",
@@ -275,7 +279,7 @@ def _redact(text: str) -> str:
     if key:
         cleaned = cleaned.replace(key, "[redacted]")
     cleaned = re.sub(r"key=[A-Za-z0-9_\-]+", "key=[redacted]", cleaned)
-    return cleaned[:300]
+    return cleaned[:800]
 
 
 def run_google_extension(directory: Path | None = None) -> int:
@@ -347,15 +351,27 @@ def run_google_extension(directory: Path | None = None) -> int:
         _finish_partial(folder, planned, log_path, "pilot was not technically valid")
         return 2
     print("Pilot calls returned extractable responses. Inaccurate answers and abstentions are kept. Full inference continues.")
+    stopped = []
     for provider in GOOGLE_MODELS:
+        if _provider_blocked_by_daily(log_path, provider):
+            stopped.append(provider)
+            print(f"{provider} already hit the free-tier daily request cap. No further {provider} calls were sent.")
+            continue
         frame = planned[planned["provider"].eq(provider)]
         code = _run_frame(client, config, provider, frame, log_path, folder)
+        if code == 3:
+            stopped.append(provider)
+            print(f"{provider} reached the free-tier daily request cap. The other model will continue. The cap was not bypassed.")
+            continue
         if code != 0:
             _export_completed_models(folder, planned, log_path)
             _finish_partial(folder, planned, log_path, f"stopped during {provider}")
             return code
         _export_one_model(folder, planned, log_path, provider)
     _export_completed_models(folder, planned, log_path)
+    if stopped:
+        _finish_partial(folder, planned, log_path, "daily quota on " + ", ".join(stopped))
+        return 3
     _finish_partial(folder, planned, log_path, "both models complete")
     print("Both models have a saved response for every planned request.")
     return 0
@@ -477,8 +493,8 @@ def _run_serial(client, config, provider, frame, pending, latest, log_path, fold
         _write_progress(folder, provider, index, len(pending), result)
         reason = _stop_reason(result)
         if reason:
-            print(f"STOP: {provider} {reason}. Completed rows were kept. Reset note: {_next_reset_beirut()} Asia/Beirut.")
-            return 2
+            print(f"STOP: {provider} {reason}. Completed rows were kept. Next daily reset if this is a daily cap: {_next_reset_beirut()}.")
+            return 3 if reason == "daily quota" else 2
         if result.get("status") == "api_error":
             failures += 1
             print(f"{provider} {record['request_id']} failed with {result.get('error_code')}. The checkpoint was kept.")
@@ -510,7 +526,7 @@ def _run_overlapping(client, config, provider, frame, pending, latest, log_path,
         if stop.is_set():
             raise _NotSent()
         with slot:
-            wait = MIN_INTERVAL_SECONDS - (time.monotonic() - last_start["t"])
+            wait = REQUEST_SPACING_SECONDS - (time.monotonic() - last_start["t"])
             if wait > 0:
                 time.sleep(wait)
             if stop.is_set():
@@ -528,8 +544,8 @@ def _run_overlapping(client, config, provider, frame, pending, latest, log_path,
             reason = _stop_reason(result)
             if reason:
                 stop.set()
-                exit_code["value"] = 2
-                print(f"STOP: {provider} {reason}. Completed rows were kept. Reset note: {_next_reset_beirut()} Asia/Beirut.")
+                exit_code["value"] = 3 if reason == "daily quota" else 2
+                print(f"STOP: {provider} {reason}. Completed rows were kept. Next daily reset if this is a daily cap: {_next_reset_beirut()}.")
             elif result.get("status") == "api_error":
                 failures["n"] += 1
                 print(f"{provider} {record['request_id']} failed with {result.get('error_code')}. The checkpoint was kept.")
@@ -585,11 +601,13 @@ def _complete(client, config, record: dict, before_attempt=None, pace_after: boo
             status = _status_from_exception(exc)
             last_kind = classify_google_error(status, str(exc))
             if last_kind in {"rate_limit", "temporary", "quota_unspecified"} and attempt < attempts - 1:
-                delay = min(90, 5 * (2**attempt))
+                # A generic 429 cleared within minutes on this key, so wait out
+                # the minute window instead of treating the first burst as a daily cap.
+                delay = 45 if last_kind in {"rate_limit", "quota_unspecified"} else min(90, 5 * (2**attempt))
                 time.sleep(delay)
                 continue
             if last_kind == "quota_unspecified":
-                last_kind = "daily_quota"
+                last_kind = "rate_limit"
             return {
                 **_settings(record),
                 "status": "api_error",
@@ -677,7 +695,7 @@ def _raw_payload(response, headers: dict, answer: str) -> dict:
 
 
 def _pace(started: float) -> None:
-    wait = MIN_INTERVAL_SECONDS - (time.monotonic() - started)
+    wait = REQUEST_SPACING_SECONDS - (time.monotonic() - started)
     if wait > 0:
         time.sleep(wait)
 
@@ -851,6 +869,28 @@ def _write_response_csv(path: Path, frame: pd.DataFrame) -> None:
     exported.to_csv(path, index=False, encoding="utf-8-sig")
 
 
+def _provider_blocked_by_daily(log_path: Path, provider: str) -> bool:
+    if not log_path.exists():
+        return False
+    latest, _ = read_log(log_path)
+    return any(
+        record.get("provider") == provider and record.get("error_code") == "daily_quota"
+        for record in latest.values()
+    )
+
+
+def _quota_messages(log_path: Path) -> list[str]:
+    if not log_path.exists():
+        return []
+    notes = []
+    latest, _ = read_log(log_path)
+    for record in latest.values():
+        summary = str(record.get("error_summary") or "")
+        if "per day" in summary.lower() or "free tier" in summary.lower():
+            notes.append(f"{record.get('provider')} {record.get('request_id')}: {summary[:500]}")
+    return notes
+
+
 def _finish_partial(folder: Path, planned: pd.DataFrame, log_path: Path, reason: str) -> None:
     latest, log_report = read_log(log_path) if log_path.exists() else ({}, {"duplicate_overwrites": 0, "records": 0})
     counts = []
@@ -882,6 +922,7 @@ def _finish_partial(folder: Path, planned: pd.DataFrame, log_path: Path, reason:
         "log_records": log_report.get("records", 0),
         "duplicate_overwrites": log_report.get("duplicate_overwrites", 0),
         "quota_reset_asia_beirut": _next_reset_beirut(),
+        "quota_messages": _quota_messages(log_path),
         "original_run_modified": False,
         "provisional_counts_are_findings": False,
     }
